@@ -10,9 +10,9 @@
   ],
   "version": "#{VERSION}#",
   "compatibility": {
-    "minimum": "12",
-    "verified": "12.331",
-    "maximum": "13"
+    "minimum": "14.361",
+    "verified": "14.371",
+    "maximum": "15"
   },
   "esmodules": [
     "scripts/mookPF2e.js"
@@ -25,21 +25,27 @@
         "type": "system",
         "manifest": "https://github.com/foundryvtt/pf2e/releases/download/latest/system.json",
         "compatibility": {
-          "minimum": "6.8.1",
-          "verified": "6.8.1"
+          "minimum": "8.5.1",
+          "verified": "8.7.2"
         }
       }
     ],
     "requires": [
-            {
-                "id": "lib-find-the-path-12",
-                "type": "module"
-            },
-            {
-              "id": "mookAI-12",
-              "type": "module"
-            }
-        ]   
+      {
+        "id": "lib-find-the-path-12",
+        "type": "module",
+        "compatibility": {
+          "minimum": "2.1.0"
+        }
+      },
+      {
+        "id": "mookAI-12",
+        "type": "module",
+        "compatibility": {
+          "minimum": "1.1.0"
+        }
+      }
+    ]
   },
   "url": "#{URL}#",
   "manifest": "#{MANIFEST}#",

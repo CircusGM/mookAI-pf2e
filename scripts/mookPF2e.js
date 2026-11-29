@@ -7,7 +7,7 @@ import { debugLog } from "../../mookAI-12/scripts/behaviors.js";
    It implements rules for keeping track of Multiple Attack Penalties (MAP), 
    determining strikes (attacks), and handling movement and resource usage.
 */
-class MookModelPF2 extends MookModel {
+export class MookModelPF2 extends MookModel {
     constructor(token_, settings_, ...args_) {
         super(token_, settings_);
         this.actionsRemaining = 3;
@@ -15,7 +15,7 @@ class MookModelPF2 extends MookModel {
         this.currentMAP = 0;  // Initialize MAP counter
     }
 
-    async doAttack(name_) {
+    async doAttack(name_, target_) {
         // Retrieve the actor
         const actor = this.token.actor;
         if (!actor) {
@@ -24,10 +24,10 @@ class MookModelPF2 extends MookModel {
         }
 
         // Find the strike action by name
-        const strike = actor.system.actions.find(action =>
+        const strike = (actor.system.actions ?? []).find(action =>
             action.type === "strike" && 
-            action.weapon.name && 
-            action.weapon.name.toLowerCase() === name_.toLowerCase()
+            (action.item ?? action.weapon)?.name &&
+            (action.item ?? action.weapon).name.toLowerCase() === name_.toLowerCase()
         );
 
         if (strike) {
@@ -38,13 +38,21 @@ class MookModelPF2 extends MookModel {
 
             const options = {
                 skipDialog: true,
-                event: new Event(''), // Required for some FoundryVTT functions
+                target: target_,
+                // PF2e NPC strikes derive dialog behavior from the event and user preference.
+                event: new MouseEvent("click", { shiftKey: !!game.user.settings.showCheckDialogs }),
+
             };
-			// Note that target is already set on the token so no need to set it here
-            await strikeVariant.roll(options);
+			// Pass the intended target explicitly as well as keeping the user target selected.
+            const roll = await strikeVariant.roll(options);
+            if (!roll) throw new Error(`Strike "${name_}" was canceled or could not be rolled.`);
             this.currentMAP++;
+            // Attack roll completion does not await other modules' damage hooks.
+            // Keep the same target and combat turn during their asynchronous work.
+            const delay = game.settings.get("mookAI-12", "AttackResolutionDelay");
+            await new Promise(resolve => setTimeout(resolve, Number.isFinite(delay) ? Math.max(0, delay) : 500));
         } else {
-            console.warn(`mookAI | Strike "${name_}" not found on actor.`);
+            throw new Error(`Strike "${name_}" not found on actor.`);
         }
     }
 
@@ -52,8 +60,9 @@ class MookModelPF2 extends MookModel {
         if (action_.actionType !== ActionType.ATTACK) return;
         if (this.actionsRemaining < 1) return;
 
-        const name = action_.data.weapon.weapon.name; // Adjusted to use 'name' property
-        await this.doAttack(name);
+        const strike = action_.data.weapon;
+        const name = (strike.item ?? strike.weapon).name;
+        await this.doAttack(name, action_.data.target);
         this.actionsRemaining--;
     }
 
@@ -77,9 +86,9 @@ class MookModelPF2 extends MookModel {
         const actor = this.token.actor;
         if (!actor) return [];
 
-        return actor.system.actions.filter(action =>
-            action.canStrike &&
-            action.weapon.isMelee
+        return (actor.system.actions ?? []).filter(action =>
+            action.type === "strike" && action.canAttack && action.ready !== false &&
+            (action.item ?? action.weapon)?.isMelee
         );
     }
 
@@ -87,9 +96,9 @@ class MookModelPF2 extends MookModel {
         const actor = this.token.actor;
         if (!actor) return [];
 
-        return actor.system.actions.filter(action =>
-            action.canStrike &&
-            action.weapon.isRanged
+        return (actor.system.actions ?? []).filter(action =>
+            action.type === "strike" && action.canAttack && action.ready !== false &&
+            (action.item ?? action.weapon)?.isRanged
         );
     }
 
@@ -104,22 +113,23 @@ class MookModelPF2 extends MookModel {
     get meleRange() {
         const weapon = this.meleWeapon;
         if (!weapon) return this.settings.standardMeleWeaponTileRange;
-        const reach = weapon.item.reach || 5; // Default melee reach is 5 feet
+        const reach = this.token.actor.getReach({ action: "attack", weapon: weapon.item ?? weapon.weapon });
         return Math.max(Math.floor(reach / this.gridDistance), 1);
     }
 
     get rangedRange() {
         const weapon = this.rangedWeapon;
         if (!weapon) return this.settings.standardRangedWeaponTileRange;
-        const maxRange = weapon.item.range.max || 100; // Default range if not specified
+        const maxRange = (weapon.item ?? weapon.weapon).range?.max
+            ?? this.settings.standardRangedWeaponTileRange * this.gridDistance;
         return Math.max(Math.floor(maxRange / this.gridDistance), 1);
     }
 
     get canAttack() {
 		// Convert moved tiles into Stride actions
-		let speedFeet = this.token.actor.system.attributes.speed.total || 25;
+		const speedFeet = this.token.actor.system.movement?.speeds?.land?.value ?? 0;
 		const speedInTiles = Math.floor(speedFeet / this.gridDistance);
-		if (speedInTiles <= 0) return;
+		if (speedInTiles <= 0) return this._movedTiles === 0 && this.actionsRemaining > 0;
 
 		const stridesUsed = Math.ceil(this._movedTiles / speedInTiles);
 		// Calculate the remaining actions after using strides
@@ -138,8 +148,7 @@ class MookModelPF2 extends MookModel {
 
     get time() {
         // Calculate max movement based on speed and remaining actions
-        let speedFeet = this.token.actor.system.attributes.speed.total;
-        if (!speedFeet) speedFeet = 25;
+        const speedFeet = this.token.actor.system.movement?.speeds?.land?.value ?? 0;
         const speedInTiles = Math.floor(speedFeet / this.gridDistance);
         return speedInTiles * this.actionsRemaining;
     }
@@ -287,10 +296,12 @@ Hooks.once("ready", () => {
 
 // Helper function to attempt registration
 function tryRegisterModel() {
+    if (game.system.id !== "pf2e") return;
     const mookAI = game.modules.get("mookAI-12")?.api;
 
     // debugLog("- registerSystemModel exists:", typeof mookAI.registerSystemModel === "function");
 
+    if (mookAI?.systemModels?.pf2e?.model === MookModelPF2) return;
     if (mookAI && typeof mookAI.registerSystemModel === "function") {
         try {
             mookAI.registerSystemModel("pf2e", MookModelPF2, MookModelSettingsPF2);
